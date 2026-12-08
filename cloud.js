@@ -228,7 +228,11 @@ const Cloud = (() => {
     let sent = 0;
     for (let k = 0; k < sendable.length; k += 20) {
       const chunk = sendable.slice(k, k + 20);
-      for (const c of chunk) if (c.d && c.o.kind === 'items') await uploadBlobs(itemRefs(c.d));
+      for (const c of chunk) {
+        if (!(c.d && c.o.kind === 'items')) continue;
+        if (c.d.video?.share) setState('syncing', '動画を送信中…（時間がかかります）');
+        await uploadBlobs(syncRefs(c.d));
+      }
       await json('/api/sync', { method: 'POST', body: { docs: chunk.map(c => c.doc) } });
       for (const c of chunk) {
         const now = await DB.get('outbox', c.o.id); // 送っている間にまた変更されていたら残す

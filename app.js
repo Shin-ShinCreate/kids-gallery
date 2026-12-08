@@ -4,8 +4,8 @@
                 ⑧年齢・学年の自動付与 ⑨名言帳／言い間違い辞典 ⑩プレゼントカード ⑳まるごと書き出し */
 
 // アプリのバージョン（「このアプリについて」に表示。機能を変えたら更新する）
-const APP_VERSION = '1.5.0';
-const APP_VERSION_DATE = '2026-10-27';
+const APP_VERSION = '1.6.0';
+const APP_VERSION_DATE = '2026-12-08';
 
 // ---------- 小さな道具 ----------
 const $ =(s, el = document) => el.querySelector(s);
@@ -54,7 +54,8 @@ const TYPES = {
   shodo: { label: '文字', icon: '🖌️', ex: '習字・お手紙・ノート' },
   present: { label: 'プレゼント', icon: '🎁', ex: 'もらった物と言葉' },
   photo: { label: 'プチ記念', icon: '📷', ex: '運動会・発表会など' },
-  word: { label: 'ことば', icon: '💬', ex: '名言・言い間違い' },
+  movie: { label: '動画', icon: '🎬', ex: '運動会・発表会・できた瞬間' },
+  word:{ label: 'ことば', icon: '💬', ex: '名言・言い間違い' },
 };
 const STATUS = {
   keep: { label: '手元に保管', icon: '📦' },
@@ -137,7 +138,9 @@ function card(i) {
     return `<a class="card word-card" href="#item/${i.id}"><div class="quote">「${esc(i.word?.text)}」</div><div class="meta">${esc(c?.name || '')} ${esc(ageLabel(c?.birth, i.date))}</div></a>`;
   }
   const ph = i.photos?.[0];
-  return `<a class="card" href="#item/${i.id}"><div class="thumb">${ph ? `<img data-blob="${ph.thumb}" alt="">` : `<span class="ph">${TYPES[i.type].icon}</span>`}${i.status === 'released' ? '<span class="badge-rel" title="現物は手放しました">🕊️</span>' : ''}</div><div class="cap"><b>${esc(i.title || TYPES[i.type].label)}</b><span>${esc(c?.name || '')}・${esc(ageLabel(c?.birth, i.date))}</span></div></a>`;
+  const tb = ph?.thumb || i.video?.thumb;
+  const play = i.video ? `<span class="play-badge">▶${i.video.duration ? ' ' + Video.fmt(Video.span(i.video)) : ''}</span>` : '';
+  return `<a class="card" href="#item/${i.id}"><div class="thumb">${tb ? `<img data-blob="${tb}" alt="">` : `<span class="ph">${TYPES[i.type].icon}</span>`}${play}${i.status === 'released' ? '<span class="badge-rel" title="現物は手放しました">🕊️</span>' : ''}</div><div class="cap"><b>${esc(i.title || TYPES[i.type].label)}</b><span>${esc(c?.name || '')}・${esc(ageLabel(c?.birth, i.date))}</span></div></a>`;
 }
 
 // ---------- ホーム画面に追加 ----------
@@ -342,7 +345,8 @@ async function item(id) {
   view().innerHTML = `
   ${backBtn()}
   <div class="detail">
-    ${i.photos?.length ? `<div class="carousel">${i.photos.map(p => `<img data-blob="${p.full}" alt="">`).join('')}</div>${i.photos.length > 1 ? `<p class="hint center">← スワイプで${i.photos.length}枚 →</p>` : ''}` : ''}
+    ${i.video ? videoBlock(i) : ''}
+    ${i.photos?.length && !(i.type === 'movie' && i.video) ? `<div class="carousel">${i.photos.map(p => `<img data-blob="${p.full}" alt="">`).join('')}</div>${i.photos.length > 1 ? `<p class="hint center">← スワイプで${i.photos.length}枚 →</p>` : ''}` : ''}
     ${i.type === 'word' ? `<blockquote class="big-quote">「${esc(i.word.text)}」</blockquote>${i.word.mistake && i.word.correct ? `<p class="mistake">📖 言い間違い辞典：「${esc(i.word.text)}」→ 正しくは「${esc(i.word.correct)}」</p>` : ''}` : ''}
     <div class="d-head"><span class="type-badge">${TYPES[i.type].icon} ${TYPES[i.type].label}</span>${i.title ? `<h1>${esc(i.title)}</h1>` : ''}</div>
     <dl class="facts">
@@ -352,12 +356,13 @@ async function item(id) {
       ${i.memo ? `<dt>${i.type === 'word' ? '場面' : 'メモ'}</dt><dd>${esc(i.memo).replace(/\n/g, '<br>')}</dd>` : ''}
     </dl>
     ${i.audio ? `<div class="audio-box"><span>🎙️ ${i.type === 'word' ? 'そのときの声' : '本人の解説'}</span><audio controls data-blob="${i.audio}"></audio></div>` : ''}
-    ${i.type !== 'word' && i.photos?.length ? `<a class="btn wide" href="#goods/${i.id}">🎁 グッズのイメージを作る（背景を切り抜き）</a>` : ''}
+    ${i.type !== 'word' && i.type !== 'movie' && i.photos?.length ? `<a class="btn wide" href="#goods/${i.id}">🎁 グッズのイメージを作る（背景を切り抜き）</a>` : ''}
     ${i.type !== 'word' ? statusPanel(i) : ''}
     <div class="row"><a class="btn" href="${i.type === 'word' ? '#words/edit/' + i.id : '#edit/' + i.id}">✏️ 編集</a><button class="btn danger" id="del">🗑️ 削除</button></div>
   </div>`;
   hydrate(view());
   bindBack('#gallery');
+  bindVideo(i);
 
   $('#del').onclick = async () => {
     if (!confirm('この思い出を削除しますか？（元に戻せません）')) return;
@@ -405,6 +410,211 @@ async function newBoxPrompt() {
   return b;
 }
 
+// ---------- 動画 ----------
+// 1本50MBまで。動画は端末の中に保存され、「家族にも共有する」を選んだものだけ、家族のクラウドに送られる。
+// 「整える」は、元の動画を変えずに、表紙にする場面と、見せる範囲（はじめ・おわり）を決めるだけ。
+const fmtBytes = b => (b >= 1048576 ? (b / 1048576).toFixed(1) + 'MB' : Math.max(1, Math.round(b / 1024)) + 'KB');
+const vidRange = v => {
+  const a = v.start > 0, b = v.end > 0;
+  return a || b ? `再生：${Video.fmt(v.start || 0)}〜${Video.fmt(b ? v.end : v.duration)}` : '';
+};
+const vidInfoText = v => [v.duration ? Video.fmt(v.duration) : '', fmtBytes(v.size), vidRange(v)].filter(Boolean).join('・');
+
+function videoBlock(i) {
+  const v = i.video;
+  return `<div class="vid-box" id="vidBox">
+    <div class="vid-stage" id="vidStage"><img data-blob="${v.poster}" alt=""><button type="button" class="vid-play" id="vidPlay" aria-label="動画を再生">▶</button></div>
+    <p class="hint" id="vidInfo">🎬 ${esc(vidInfoText(v))}</p>
+    <div class="vid-tools" id="vidTools"></div></div>`;
+}
+
+// 容量を確かめてから、動画を家族のクラウドに共有してよいか尋ねる
+async function confirmShareVideo(size) {
+  let msg = `この動画（${fmtBytes(size)}）を、家族のクラウドに送ります。\n家族の全員が見られるようになり、クラウドの無料容量を使います。`;
+  try {
+    const inf = await Cloud.info();
+    if (inf.usage.bytes + size > inf.usage.limit) {
+      alert(`クラウドの無料容量がいっぱいで、共有できません。\n（使用量 ${fmtMB(inf.usage.bytes)} / ${fmtMB(inf.usage.limit)}）\n\n使っていない動画の共有をやめると、空きができます。`);
+      return false;
+    }
+    msg += `\n\nいまの使用量：${fmtMB(inf.usage.bytes)} / ${fmtMB(inf.usage.limit)}`;
+  } catch { /* オフラインなど。確認だけ行う */ }
+  return confirm(msg + '\n\n共有しますか？');
+}
+
+// 共有を切りかえたときは、クラウドへ送りなおせるように「送りずみ」の印を外す
+async function resetSynced(id) {
+  const rec = await DB.get('blobs', id);
+  if (rec?.synced) { delete rec.synced; await DB.putRaw('blobs', rec); }
+}
+
+async function bindVideo(i) {
+  const v = i.video;
+  if (!v) return;
+  const stage = $('#vidStage'), info = $('#vidInfo'), tools = $('#vidTools');
+  const local = await DB.get('blobs', v.id);
+  const note = msg => { info.textContent = msg; };
+
+  tools.innerHTML = (local ? '<button type="button" class="btn small" id="vEdit">✂️ 表紙・再生範囲を整える</button><button type="button" class="btn small" id="vDl">📥 動画を保存</button>' : '') +
+    (local && Cloud.enabled() ? `<label class="check vshare"><input type="checkbox" id="vShare" ${v.share ? 'checked' : ''}> 家族にも共有する <small>（クラウドの容量を使います）</small></label>` : '');
+  if (!local && !v.share) {
+    $('#vidPlay').hidden = true;
+    stage.insertAdjacentHTML('beforeend', '<div class="vid-lock">🔒 この動画は、保存した人の端末だけにあります<br><small>（家族には共有されていません）</small></div>');
+  } else if (!local && !Cloud.enabled()) {
+    $('#vidPlay').hidden = true;
+    stage.insertAdjacentHTML('beforeend', '<div class="vid-lock">家族共有につなぐと、この動画が見られます</div>');
+  }
+
+  $('#vidPlay').onclick = async () => {
+    const btn = $('#vidPlay');
+    btn.disabled = true;
+    let rec = await DB.get('blobs', v.id);
+    if (!rec) { note(`⏳ 動画を取り寄せています（${fmtBytes(v.size)}）…`); rec = await getBlobRec(v.id); }
+    if (!rec) { btn.disabled = false; note('⚠️ 読み込めませんでした。ネットにつながっているか確かめて、もう一度押してください'); return; }
+    const url = await blobURL(v.id);
+    stage.innerHTML = `<video controls playsinline autoplay src="${url}"></video>`;
+    const el = stage.querySelector('video');
+    const s = v.start || 0, e = v.end || 0;
+    el.addEventListener('loadedmetadata', () => { if (s > 0) el.currentTime = s; });
+    el.addEventListener('play', () => { if (el.currentTime < s || (e > 0 && el.currentTime >= e - 0.05)) el.currentTime = s; });
+    el.addEventListener('timeupdate', () => { if (e > 0 && el.currentTime >= e) { el.pause(); el.currentTime = s; } });
+    el.addEventListener('error', () => note('⚠️ この端末では、この動画を再生できません。「動画を保存」でファイルとして保存し、ほかのアプリで開いてください'));
+    note('🎬 ' + vidInfoText(v));
+  };
+
+  $('#vEdit')?.addEventListener('click', async () => {
+    const d = structuredClone(i);
+    d._removed = [];
+    if (await videoEditor(d)) {
+      const removed = d._removed;
+      delete d._removed;
+      await saveItem(d);
+      await gcBlobs(removed, S.items);
+      toast('保存しました');
+      item(i.id);
+    }
+  });
+  $('#vDl')?.addEventListener('click', async () => {
+    const rec = await DB.get('blobs', v.id);
+    if (rec) download(rec.blob, `${i.date || ''}_${safe(i.title) || '動画'}.${Video.fileExt(v.mime)}`);
+  });
+  $('#vShare')?.addEventListener('change', async e => {
+    const on = e.target.checked;
+    if (on && !(await confirmShareVideo(v.size))) { e.target.checked = false; return; }
+    await resetSynced(v.id);
+    const d = structuredClone(i);
+    d.video.share = on;
+    await saveItem(d);
+    toast(on ? '家族に共有します（送信に少し時間がかかります）' : '共有をやめました（クラウドからも消えます）', 4000);
+    item(i.id);
+  });
+}
+
+// 動画を整える：表紙にする場面と、見せる範囲（はじめ・おわり）を選ぶ。元の動画は変わらない
+async function videoEditor(d) {
+  const v = d.video;
+  const rec = await getBlobRec(v.id);
+  if (!rec) { toast('この動画は、この端末にないので整えられません'); return false; }
+  return new Promise(resolve => {
+    const url = URL.createObjectURL(rec.blob);
+    let cover = null; // 新しく選んだ表紙 {canvas, t}
+    let start = v.start || 0, end = v.end || 0;
+    const m = openModal(`<h2>✂️ 動画を整える</h2>
+      <video id="evVid" src="${url}" controls playsinline preload="auto"></video>
+      <p class="hint">再生バーを動かして場面を選び、ボタンを押します。<b>元の動画は変わりません。</b></p>
+      <div class="ev-grid">
+        <div class="ev-cover"><canvas id="evPrev" width="160" height="90"></canvas><button type="button" class="btn small" id="evCover">🖼️ この場面を表紙にする</button></div>
+        <div class="ev-range"><button type="button" class="btn small" id="evStart">⏮ ここから始める</button><button type="button" class="btn small" id="evEnd">⏭ ここで終わる</button><button type="button" class="btn small" id="evReset">範囲をもとにもどす</button></div>
+      </div>
+      <p class="ev-info" id="evInfo"></p>
+      <div class="row"><button type="button" class="btn primary" id="evOk">決定</button><button type="button" class="btn" id="evCancel">やめる</button></div>`);
+    const vid = $('#evVid', m), prev = $('#evPrev', m);
+    const total = () => (isFinite(vid.duration) && vid.duration > 0 ? vid.duration : v.duration || 0);
+    const drawPrev = src => {
+      const w = src.naturalWidth || src.width, h = src.naturalHeight || src.height;
+      prev.width = 160; prev.height = h ? Math.round(160 * h / w) : 90;
+      prev.getContext('2d').drawImage(src, 0, 0, prev.width, prev.height);
+    };
+    const info = () => {
+      $('#evInfo', m).textContent = `再生する範囲：${Video.fmt(start)}〜${Video.fmt(end > 0 ? end : total())}（もとの長さ ${Video.fmt(total())}）${cover ? '　／　表紙を選びなおしました' : ''}`;
+    };
+    blobURL(v.poster).then(u => { if (u) { const im = new Image(); im.onload = () => drawPrev(im); im.src = u; } });
+    info();
+    vid.addEventListener('loadedmetadata', info);
+    const close = ok => { URL.revokeObjectURL(url); closeModal(); resolve(ok); };
+    $('#evCover', m).onclick = () => {
+      vid.pause();
+      const c = Video.frame(vid, 960);
+      cover = { canvas: c, t: vid.currentTime };
+      drawPrev(c);
+      info();
+    };
+    $('#evStart', m).onclick = () => {
+      const t = Math.round(vid.currentTime * 10) / 10;
+      if (end > 0 && t >= end - 0.5) return toast('「はじめ」は「おわり」より前にしてください');
+      start = t; info();
+    };
+    $('#evEnd', m).onclick = () => {
+      const t = Math.round(vid.currentTime * 10) / 10;
+      if (t <= start + 0.5) return toast('「おわり」は「はじめ」より後にしてください');
+      end = t >= total() - 0.2 ? 0 : t; info();
+    };
+    $('#evReset', m).onclick = () => { start = 0; end = 0; info(); };
+    $('#evCancel', m).onclick = () => close(false);
+    $('#evOk', m).onclick = async () => {
+      const btn = $('#evOk', m);
+      btn.disabled = true; btn.textContent = '保存中…';
+      v.start = start; v.end = end;
+      if (cover) {
+        (d._removed ||= []).push(v.poster, v.thumb);
+        v.poster = await putBlob(await Imaging.toBlob(cover.canvas));
+        v.thumb = await putBlob(await Imaging.toBlob(Imaging.toCanvas(cover.canvas, 400)));
+        v.cover = cover.t;
+        if (d.type === 'movie') d.photos = [{ full: v.poster, thumb: v.thumb }];
+      }
+      close(true);
+    };
+  });
+}
+
+// 動画の記録（本体・表紙・小さな表紙）をつくる
+async function buildVideoMeta(blob, mime, base = {}, info = null) {
+  if (!info) {
+    try { info = await Video.poster(blob, base.cover ?? 0.5); }
+    catch { info = { canvas: Video.placeholder(), duration: base.duration || 0, t: 0 }; }
+  }
+  const poster = await putBlob(await Imaging.toBlob(info.canvas));
+  const thumb = await putBlob(await Imaging.toBlob(Imaging.toCanvas(info.canvas, 400)));
+  return { id: await putBlob(blob), mime, size: blob.size, duration: info.duration || base.duration || 0, poster, thumb, cover: info.t || 0, start: base.start || 0, end: base.end || 0, share: !!base.share };
+}
+
+function removeVideo(d) {
+  if (!d.video) return;
+  (d._removed ||= []).push(d.video.id, d.video.poster, d.video.thumb);
+  d.video = null;
+  if (d.type === 'movie') d.photos = [];
+}
+
+async function attachVideo(d, file) {
+  if (!Video.isVideoFile(file)) { toast('動画のファイルを選んでください'); return false; }
+  if (file.size > Video.LIMIT) {
+    alert(`この動画は ${fmtBytes(file.size)} あり、1本の上限（${Video.LIMIT / 1048576}MB）を超えています。\n\n短く撮りなおすか、画質を下げて撮ってください。\n・iPhone：設定 → カメラ → ビデオ撮影 で「720p HD」に\n・Android：カメラの設定で、動画の画質を下げる`);
+    return false;
+  }
+  const mime = Video.mimeOf(file);
+  const blob = file.type === mime ? file : file.slice(0, file.size, mime);
+  let info = null;
+  try { info = await Video.poster(blob, 0.5); }
+  catch {
+    if (!confirm('この動画は、この端末では中身を確かめられませんでした（形式が合わない可能性があります）。\nそれでも保存しますか？\n※ 表紙は仮の絵になります')) return false;
+    info = { canvas: Video.placeholder(), duration: 0, t: 0 };
+  }
+  removeVideo(d);
+  d.video = await buildVideoMeta(blob, mime, {}, info);
+  if (d.type === 'movie') d.photos = [{ full: d.video.poster, thumb: d.video.thumb }];
+  return true;
+}
+
 // ---------- 追加・編集 ----------
 async function add(type) {
   if (!S.children.length) return go('#home');
@@ -433,9 +643,12 @@ async function edit(id) {
 function renderForm(d, isNew) {
   const T = TYPES[d.type];
   d._removed = [];
+  const isMovie = d.type === 'movie';
+  const v0 = d.video ? { id: d.video.id, share: !!d.video.share } : null; // 開いたときの動画（共有の切りかえを見つけるため）
   view().innerHTML = `<h1 class="page-title">${T.icon} ${T.label}を${isNew ? '保存する' : '編集'}</h1>
-  <section class="panel"><h2>写真 <small>${d.type === 'craft' ? 'いろんな角度から何枚でも' : '複数枚OK'}</small></h2>
-    <div class="photo-strip" id="photoStrip"></div></section>
+  ${isMovie ? '' : `<section class="panel"><h2>写真 <small>${d.type === 'craft' ? 'いろんな角度から何枚でも' : '複数枚OK'}</small></h2>
+    <div class="photo-strip" id="photoStrip"></div></section>`}
+  <section class="panel" id="vidPanel"></section>
   <form id="itemForm" class="form panel">
     <label>だれの？<select name="childId">${childOptions(d.childId)}</select></label>
     <label>いつ？<input type="date" name="date" value="${esc(d.date)}" required><span class="age-preview" id="agePrev"></span></label>
@@ -455,6 +668,7 @@ function renderForm(d, isNew) {
 
   const strip = $('#photoStrip');
   const renderStrip = () => {
+    if (!strip) return; // 動画の種類には、写真の欄がない
     strip.innerHTML = d.photos.map((p, k) => `<div class="ph-item"><img data-blob="${p.thumb}" alt=""><button type="button" class="x" data-k="${k}" aria-label="削除">✕</button></div>`).join('') +
       `<label class="ph-add">📷<span>撮る</span><input type="file" accept="image/*" capture="environment" hidden></label>
        <label class="ph-add">🖼️<span>選ぶ</span><input type="file" accept="image/*" multiple hidden></label>`;
@@ -473,6 +687,42 @@ function renderForm(d, isNew) {
     });
   };
   renderStrip();
+
+  // 動画の欄（動画の種類では、動画が主役。ほかの種類には、1本だけ添えられる）
+  const vp = $('#vidPanel');
+  const pickVideo = async file => {
+    vp.innerHTML = '<h2>🎬 動画</h2><p class="hint">⏳ 動画を読み込んでいます…</p>';
+    try { await attachVideo(d, file); } catch (err) { toast('動画を追加できませんでした：' + err.message, 5000); }
+    renderVid();
+  };
+  const renderVid = () => {
+    const v = d.video;
+    if (!v) {
+      vp.innerHTML = `<h2>🎬 動画 <small>1本${Video.LIMIT / 1048576}MBまで（約30〜60秒）</small></h2>
+        <label class="btn wide vid-add">🎬 動画を撮る・選ぶ<input type="file" accept="video/*" hidden></label>
+        <p class="hint">スマホのカメラで撮るか、ライブラリから選べます。上限を超えるときは、短く撮りなおしてください。</p>`;
+      $('input', vp).onchange = e => { const f = e.target.files[0]; e.target.value = ''; if (f) pickVideo(f); };
+      return;
+    }
+    vp.innerHTML = `<h2>🎬 動画</h2>
+      <div class="vid-row"><div class="vid-th"><img data-blob="${v.thumb}" alt=""><span class="play-badge">▶</span></div>
+        <div><b>${esc([v.duration ? Video.fmt(v.duration) : '', fmtBytes(v.size)].filter(Boolean).join('・'))}</b><small>${esc(vidRange(v) || '最初から最後まで再生')}</small></div></div>
+      <div class="row"><button type="button" class="btn small" id="vEd">✂️ 表紙・再生範囲を整える</button><button type="button" class="btn small" id="vRep">🔄 入れかえる</button><button type="button" class="btn small danger" id="vRm">はずす</button></div>
+      ${Cloud.enabled() ? `<label class="check vshare"><input type="checkbox" id="vSh" ${v.share ? 'checked' : ''}> 家族にも共有する <small>（クラウドの容量を使います）</small></label>` : ''}
+      <input type="file" accept="video/*" id="vFile" hidden>`;
+    hydrate(vp);
+    $('#vEd').onclick = async () => { if (await videoEditor(d)) renderVid(); };
+    $('#vRm').onclick = () => { if (confirm('この動画を、作品から外しますか？')) { removeVideo(d); renderVid(); } };
+    $('#vRep').onclick = () => $('#vFile').click();
+    $('#vFile').onchange = e => { const f = e.target.files[0]; e.target.value = ''; if (f) pickVideo(f); };
+    const sh = $('#vSh');
+    if (sh) sh.onchange = async () => {
+      if (sh.checked && !(await confirmShareVideo(d.video.size))) { sh.checked = false; return; }
+      d.video.share = sh.checked;
+    };
+  };
+  renderVid();
+
   renderRec(d, $('#recRow'), '本人の解説');
   const form = $('#itemForm');
   bindAgePreview(form);
@@ -486,10 +736,14 @@ function renderForm(d, isNew) {
     d.title = f.get('title').trim();
     d.memo = f.get('memo').trim();
     if (d.type === 'present') d.present = { occasion: f.get('occasion'), message: f.get('message').trim() };
-    if (act === 'release' && !d.photos.length) { toast('手放す前に、写真を1枚撮っておきましょう'); return; }
-    if (!d.photos.length && !confirm('写真がありません。このまま保存しますか？')) return;
+    if (isMovie && !d.video) { toast('動画を選んでください'); return; }
+    const hasMedia = d.photos.length || d.video;
+    if (act === 'release' && !hasMedia) { toast('手放す前に、写真を1枚撮っておきましょう'); return; }
+    if (!hasMedia && !confirm('写真がありません。このまま保存しますか？')) return;
     if (act === 'keep' || act === 'release') d.status = 'keep';
     if (act === 'jikka') { d.status = 'jikka'; d.boxId = ''; }
+    // 共有を切りかえた動画は、クラウドへ送りなおせるようにする（共有をやめたぶんはクラウドから消えるため）
+    if (d.video && v0 && d.video.id === v0.id && !!d.video.share !== v0.share) await resetSynced(d.video.id);
     const removed = d._removed;
     delete d._removed;
     await saveItem(d);
@@ -1110,6 +1364,11 @@ async function settingsPage(sub) {
     view().innerHTML = head + `<section class="panel"><h2>💾 まるごと書き出し</h2>
       <p>アプリがなくなっても、スマホを替えても思い出が残るように、<b>ふつうの写真フォルダ</b>の形でまるごと書き出せます。</p>
       <p class="hint">前回の書き出し：${last ? new Date(last).toLocaleDateString('ja-JP') : 'まだありません'}${est ? `　／　使用容量 約${(est.usage / 1048576).toFixed(1)}MB` : ''}</p>
+      ${(() => {
+        const vs = S.items.filter(x => x.video);
+        return vs.length ? `<label class="check vshare"><input type="checkbox" id="expVideo"> 動画も入れる <small>（${vs.length}本・合計${fmtBytes(vs.reduce((a, x) => a + x.video.size, 0))}）</small></label>
+        <p class="hint">動画は大きいため、入れると時間がかかり、端末によっては書き出せないことがあります。入れないときは、表紙の写真だけが残ります。動画は、作品の画面の「動画を保存」で1本ずつ書き出せます。</p>` : '';
+      })()}
       <button class="btn primary wide" id="exp">📦 まるごと書き出す（ZIP）</button>
       <label class="btn wide">♻️ 書き出したZIPから復元<input type="file" accept=".zip,application/zip" id="imp" hidden></label>
       <p class="hint">ZIPの中身：こどもごと・年度ごとのフォルダに分けた写真／ことば一覧（テキスト）／声の録音／復元用データ。パソコンでもそのまま開いて見られます。</p></section>
@@ -1147,6 +1406,7 @@ async function settingsPage(sub) {
       <li>圏外でも使えます。つながると自動でそろいます。</li>
       <li>同じ作品を別々の端末で直したときは、<b>あとから直した方</b>が残ります。</li>
       <li>写真と声は、必要なときにクラウドから取り寄せます。</li>
+      <li>動画は、「家族にも共有する」を選んだものだけがクラウドに送られます（ほかは、保存した端末の中だけです）。</li>
     </ul></section>`;
 }
 
@@ -1159,6 +1419,7 @@ const README = `キッズギャラリー 書き出しデータ
   ファイル名は「日付_種類_題名_番号.jpg」です。
 ・「ことば.txt」には、名言帳と言い間違い辞典の内容が入っています。
 ・「声の録音」フォルダには、本人の解説・ことばの声・ありがとうの声が入っています。
+・「動画」フォルダには、動画のファイルが入っています（書き出すときに「動画も入れる」を選んだ場合だけ）。
 ・「_復元用データ.json」は、アプリに戻すためのデータです。消さないでください。
 
 アプリの「設定 → 書き出したZIPから復元」で、このZIPをそのまま読み込めます。
@@ -1175,6 +1436,7 @@ async function exportZip() {
     const used = new Set();
     const uniq = p => { let q = p, n = 2; while (used.has(q)) q = p.replace(/(\.\w+)$/, `_${n++}$1`); used.add(q); return q; };
     const getB = async id => (await getBlobRec(id))?.blob;
+    const withVideo = !!$('#expVideo')?.checked; // 動画は大きいので、選んだときだけ入れる
     let n = 0;
     for (const i of S.items) {
       btn.textContent = `書き出し中… ${++n}/${S.items.length}`;
@@ -1182,8 +1444,16 @@ async function exportZip() {
       const cdir = `${top}/${safe(c?.name) || '未設定'}`;
       const fy = i.date ? fiscalYear(i.date) + '年度' : '日付なし';
       const name = [i.date || '日付なし', TYPES[i.type].label, safe(i.title || (i.type === 'word' ? i.word.text : ''))].filter(Boolean).join('_');
-      const rec = { ...i, files: { photos: [], audio: null, thanksAudio: null } };
+      const rec = { ...i, files: { photos: [], audio: null, thanksAudio: null, video: null } };
       delete rec.photos; delete rec.audio; delete rec.thanksAudio;
+      if (i.video && withVideo) {
+        const b = await getB(i.video.id);
+        if (b) {
+          const path = uniq(`${cdir}/動画/${name}.${Video.fileExt(i.video.mime)}`);
+          zip.file(path, b);
+          rec.files.video = path;
+        }
+      }
       for (const [k, p] of (i.photos || []).entries()) {
         const b = await getB(p.full);
         if (!b) continue;
@@ -1239,7 +1509,14 @@ async function importZip(file) {
   for (const r of data.items) {
     const it = { ...r, photos: [] };
     delete it.files;
-    for (const p of r.files?.photos || []) {
+    // 動画：ZIPに入っていれば戻し、入っていなければ（表紙の写真だけ残して）動画の記録は外す
+    const vp = r.files?.video, vf = vp && r.video && zip.file(vp);
+    if (vf) {
+      const mime = r.video.mime || Video.mimeOf({ name: vp });
+      it.video = await buildVideoMeta(new Blob([await vf.async('blob')], { type: mime }), mime, r.video);
+      if (it.type === 'movie') it.photos = [{ full: it.video.poster, thumb: it.video.thumb }];
+    } else delete it.video;
+    for (const p of (it.type === 'movie' && it.video) ? [] : (r.files?.photos || [])) {
       const f = zip.file(p);
       if (!f) continue;
       const jb = new Blob([await f.async('blob')], { type: 'image/jpeg' });
@@ -1981,7 +2258,7 @@ function afterConnect() {
 // ---------- はじめての案内（ツアー） ----------
 const TOUR = [
   { ic: '🖼️', t: 'キッズギャラリーへようこそ', d: '子どもの作品・ことば・プレゼントを、写真に撮って<b>「保存」</b>しておくアプリです。現物を減らしても、思い出は残せます。' },
-  { ic: '＋', t: '下の「＋」で 保存する', d: '種類（平面・立体・文字など）を選んで、撮るだけ。<b>年齢と学年は自動</b>で付きます。たくさんあるときは「連続撮影」が便利です。' },
+  { ic: '＋', t: '下の「＋」で 保存する', d: '種類（平面・立体・文字・動画など）を選んで、撮るだけ。<b>年齢と学年は自動</b>で付きます。たくさんあるときは「連続撮影」が便利です。' },
   { ic: '📦', t: '現物は、どうする？', d: '<b>手元に保管</b>・<b>実家へ送る</b>・<b>「ありがとう、さようなら」で手放す</b>から選べます。保管箱にはQRラベルを貼れます。' },
   { ic: '👨‍👩‍👧', t: '家族で共有・お知らせ', d: '招待コードで家族とつながると、同じギャラリーを見られます。家族が作品を保存すると、<b>お知らせ</b>で届きます。' },
   { ic: '💾', t: '思い出を守る', d: 'ときどき<b>「まるごと書き出し」</b>をすると安心です。作品集（PDF）もつくれます。迷ったら、右上の<b>「？」</b>から使い方を見られます。' },
@@ -2009,7 +2286,7 @@ function tour(k = 0) {
 // ---------- 使い方 ----------
 const HELP = [
   ['はじめに', [
-    ['このアプリでできること', '子どもの作品（平面・立体・文字・プチ記念）、プレゼント、ことばを、写真や文字で「保存」しておけます。年齢・学年は自動で付き、家族と共有したり、作品集にしたりできます。'],
+    ['このアプリでできること', '子どもの作品（平面・立体・文字・プチ記念）、動画、プレゼント、ことばを、写真・動画・文字で「保存」しておけます。年齢・学年は自動で付き、家族と共有したり、作品集にしたりできます。'],
     ['ホーム画面に追加する', 'アイコンをホーム画面に置くと、アプリのようにすぐ開けます。<br>⚙️ 設定 →「ホーム画面に追加」で、あなたの端末に合った手順が出ます。<br><b>iPhone：</b>Safariの共有ボタン（□に↑）→「ホーム画面に追加」。'],
     ['こどもを登録・編集する', '⚙️ 設定 →「こども」。誕生日を入れると、作品に年齢と学年が自動で付きます。'],
   ]],
@@ -2018,6 +2295,8 @@ const HELP = [
     ['たくさんあるとき（連続撮影）', '「＋」→「たくさんある時は連続撮影」。作品を置いて手をどけると、自動で撮れます。最後にまとめて整理できます。'],
     ['写真のゆがみ・明るさ', '撮ると自動で四隅を見つけて、まっすぐ・白く整えます。うまくいかないときは、四隅の点を指で動かしたり、回転・明るさを調整できます。'],
     ['ことばを残す', '下の「ことば」→「＋ ことばを残す」。音声入力や、本人の声の録音もできます。言い間違いにチェックすると「言い間違い辞典」に並びます。'],
+    ['動画を保存する', '「＋」→「動画」を選び、「動画を撮る・選ぶ」を押します。<b>1本50MBまで（約30〜60秒）</b>です。平面・立体などの作品にも、動画を1本添えられます。<br>上限を超えるときは、短く撮りなおしてください（iPhoneは 設定 → カメラ → ビデオ撮影 で「720p HD」にすると小さくなります）。'],
+    ['動画を整える（表紙・見せる範囲）', '作品の画面の「✂️ 表紙・再生範囲を整える」。再生バーを動かして、「この場面を表紙にする」「ここから始める」「ここで終わる」を押します。<b>元の動画は変わらず</b>、見せる範囲だけが変わります。「範囲をもとにもどす」でいつでも戻せます。'],
   ]],
   ['見る・整理する', [
     ['ギャラリーで探す', '下の「ギャラリー」。種類や「現物：手元・実家・手放した」で絞りこめます。年度ごとに並びます。'],
@@ -2027,6 +2306,7 @@ const HELP = [
   ['家族で共有', [
     ['家族とつながる', '⚙️ 設定 →「家族で共有」。最初の1人が「家族のギャラリーをつくる」、ほかの人は「招待コードで参加する」。招待コードは「家族を招待する」で作れます（3日間・1回だけ）。'],
     ['自分の別の端末を追加する', 'すでに使っている端末で「家族で共有」→「別の端末を追加する」。出てきたコード（30分・1回だけ）を、新しい端末の「別の端末で使っている人」に入れます。<b>招待をもらいなおす必要はありません。</b>'],
+    ['動画を家族に共有する', '動画は、はじめは<b>この端末だけ</b>に保存されます。「家族にも共有する」にチェックを入れた動画だけがクラウドに送られ、家族が見られます（クラウドの容量を使います。無料枠は約9GBで、写真と合計です）。共有をやめると、クラウドからも消えます。<br>動画の表紙の写真は、共有しない動画でも家族に届きます。'],
     ['名前を変える', '「家族で共有」の自分の行の「名前を変える」。つくった人は、ほかの人の「編集」→「名前を変える」でも変えられます。端末の名前も「編集」で変えられます。'],
     ['同じ人が2人いるとき', 'つくった人が、消したい方の「編集」→「同じ人をまとめる」→ 残す名前を選びます。その人の端末は、そのまま使えます。元に戻せないので、同じ人か確かめてから。'],
     ['つくった人の端末をなくしたとき', '「家族で共有」のいちばん下「つくった人の端末をなくしたとき」から、設定キーを入れると、あなたが「つくった人」になります。'],
@@ -2037,7 +2317,7 @@ const HELP = [
     ['お知らせが来ない', '① 設定の「お知らせ」が「受け取っています」か ② 端末の設定で、このアプリの通知が許可されているか ③「テストのお知らせを出す」で表示されるか、を確かめてください。'],
   ]],
   ['思い出を守る・こまったとき', [
-    ['バックアップ（まるごと書き出し）', '⚙️ 設定 →「バックアップ・作品集」→「まるごと書き出す」。こどもごと・年度ごとの写真フォルダのZIPになります。同じ画面の「ZIPから復元」で戻せます。'],
+    ['バックアップ（まるごと書き出し）', '⚙️ 設定 →「バックアップ・作品集」→「まるごと書き出す」。こどもごと・年度ごとの写真フォルダのZIPになります。同じ画面の「ZIPから復元」で戻せます。動画は大きいので、「動画も入れる」にチェックを入れたときだけ入ります（入れないと、表紙の写真だけが残ります）。'],
     ['作品集をつくる', 'ホームの「作品集をつくる」。表紙や章を自動でレイアウトし、PDFで保存・印刷できます。'],
     ['iPhoneで、Safariとアイコンの中身がちがう', 'iPhone・iPadでは、Safariとホーム画面のアイコンで保存場所が別々です。両方で「家族で共有」につなぐと、同じ内容にそろいます。'],
     ['新しい画面にならない', 'アプリを閉じて開きなおしてください（ホーム画面のアイコンの場合は2回）。'],

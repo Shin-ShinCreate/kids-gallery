@@ -1,14 +1,15 @@
 // キッズギャラリー 家族共有API（Cloudflare Workers + D1 + R2）
 // 無料枠に収めるため、1回のリクエストで使う D1 の問い合わせ数を少なく保っている。
 
-const MAX_BLOB = 12 * 1024 * 1024;          // 1ファイルの上限（12MB）
+const MAX_BLOB = 12 * 1024 * 1024;          // 写真・声1ファイルの上限（12MB）
+const MAX_VIDEO = 55 * 1024 * 1024;         // 動画1本の上限（アプリ側は50MB。少し余裕を持たせる）
 const QUOTA = 9 * 1024 * 1024 * 1024;       // R2無料枠（10GB）を超えないための上限（9GB）
 const INVITE_TTL = 3 * 24 * 3600 * 1000;    // 招待コードの有効期間（3日）
 const DEVICE_INVITE_TTL = 30 * 60 * 1000;   // 「端末を追加」コードの有効期間（30分）
 const MAX_DEVICES = 10;                     // 1人がつなげられる端末の数
 const SEEN_EVERY = 3600 * 1000;             // 「最後に使った時刻」の更新は1時間に1回まで（書き込みを減らす）
 const KINDS = new Set(['children', 'items', 'boxes']);
-const BLOB_TYPES = /^(image\/(jpeg|png|webp)|audio\/[\w.+-]+)(;.*)?$/;
+const BLOB_TYPES = /^(image\/(jpeg|png|webp)|audio\/[\w.+-]+|video\/(mp4|quicktime|webm|3gpp2?|x-m4v|x-matroska|ogg))(;.*)?$/;
 const ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 
@@ -339,7 +340,7 @@ async function pushUnsubscribe(req, env, me) {
   return json({ ok: true });
 }
 
-const TYPE_LABEL = { art: '平面', craft: '立体', shodo: '文字', present: 'プレゼント', photo: 'プチ記念', word: 'ことば' };
+const TYPE_LABEL = { art: '平面', craft: '立体', shodo: '文字', present: 'プレゼント', photo: 'プチ記念', movie: '動画', word: 'ことば' };
 // 新しく追加された作品を、追加した人以外の端末に知らせる
 async function notifyNewItems(env, me, items) {
   if (!env.VAPID_PRIVATE_KEY || !env.VAPID_PUBLIC_KEY) return;
@@ -432,7 +433,9 @@ async function pullDocs(env, me, url) {
 const blobRefs = data => {
   try {
     const d = typeof data === 'string' ? JSON.parse(data) : data;
-    return [...(d.photos || []).flatMap(p => [p.full, p.thumb]), d.audio, d.thanksAudio].filter(x => typeof x === 'string' && ID_RE.test(x));
+    const v = d.video; // 動画の本体は、「家族にも共有する」ものだけがクラウドにある（共有をやめたら、ここから外れて消える）
+    return [...(d.photos || []).flatMap(p => [p.full, p.thumb]), d.audio, d.thanksAudio, v?.poster, v?.thumb, v?.share === true ? v.id : null]
+      .filter(x => typeof x === 'string' && ID_RE.test(x));
   } catch { return []; }
 };
 
@@ -495,15 +498,28 @@ async function pushDocs(req, env, me, ctx) {
 async function putBlob(req, env, me, id) {
   const type = req.headers.get('Content-Type') || '';
   if (!BLOB_TYPES.test(type)) fail(415, 'この種類のファイルは保存できません');
+  const isVideo = /^video\//.test(type);
   const len = parseInt(req.headers.get('Content-Length') || '0', 10);
-  if (len > MAX_BLOB) fail(413, 'ファイルが大きすぎます');
-  const body = await req.arrayBuffer();
-  if (!body.byteLength || body.byteLength > MAX_BLOB) fail(413, 'ファイルのサイズが正しくありません');
-  const used = (await env.DB.prepare('SELECT COALESCE(SUM(size), 0) AS bytes FROM blobs WHERE family_id = ?').bind(me.family_id).first()).bytes;
-  if (used + body.byteLength > QUOTA) fail(507, 'クラウドの無料容量がいっぱいです');
-  await env.BLOBS.put(`${me.family_id}/${id}`, body, { httpMetadata: { contentType: type } });
+  if (len > (isVideo ? MAX_VIDEO : MAX_BLOB)) fail(413, 'ファイルが大きすぎます');
+  const key = `${me.family_id}/${id}`;
+  const used = (await env.DB.prepare('SELECT COALESCE(SUM(size), 0) AS bytes FROM blobs WHERE family_id = ? AND id != ?').bind(me.family_id, id).first()).bytes;
+  let size;
+  if (isVideo) {
+    // 動画は大きいので、メモリに載せず、そのまま流し込む（大きさが分かる送り方だけ受け付ける）
+    if (!len) fail(411, '動画の大きさが分かりません');
+    if (used + len > QUOTA) fail(507, 'クラウドの無料容量がいっぱいです');
+    await env.BLOBS.put(key, req.body, { httpMetadata: { contentType: type } });
+    size = (await env.BLOBS.head(key))?.size ?? 0;
+    if (!size || size > MAX_VIDEO) { await env.BLOBS.delete(key); fail(413, '動画のサイズが正しくありません'); }
+  } else {
+    const body = await req.arrayBuffer();
+    if (!body.byteLength || body.byteLength > MAX_BLOB) fail(413, 'ファイルのサイズが正しくありません');
+    if (used + body.byteLength > QUOTA) fail(507, 'クラウドの無料容量がいっぱいです');
+    await env.BLOBS.put(key, body, { httpMetadata: { contentType: type } });
+    size = body.byteLength;
+  }
   await env.DB.prepare('INSERT OR REPLACE INTO blobs (family_id, id, size, created) VALUES (?, ?, ?, ?)')
-    .bind(me.family_id, id, body.byteLength, Date.now()).run();
+    .bind(me.family_id, id, size, Date.now()).run();
   return json({ ok: true });
 }
 

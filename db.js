@@ -93,8 +93,17 @@ async function blobURL(id) {
   return u;
 }
 
+// この端末で持っている写真・声・動画のすべて
 function itemRefs(i) {
-  return [...(i.photos || []).flatMap(p => [p.full, p.thumb]), i.audio, i.thanksAudio].filter(Boolean);
+  const v = i.video;
+  return [...(i.photos || []).flatMap(p => [p.full, p.thumb]), i.audio, i.thanksAudio, v?.id, v?.poster, v?.thumb].filter(Boolean);
+}
+
+// 家族のクラウドに送るもの。動画の本体は、「家族にも共有する」を選んだものだけ
+// （表紙の絵は小さいので、共有しない動画でも送る）
+function syncRefs(i) {
+  const v = i.video;
+  return [...(i.photos || []).flatMap(p => [p.full, p.thumb]), i.audio, i.thanksAudio, v?.poster, v?.thumb, v?.share ? v.id : null].filter(Boolean);
 }
 
 // 他の思い出から参照されていない画像・音声だけを端末から削除する
